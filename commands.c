@@ -1,168 +1,327 @@
-static FileEntry file_table[MAX_FILES];
+#include <stdio.h>
+#include <string.h>
+#include <limits.h>
+#include "filesystem.h"
 
-void fs_init(void)
+static int findIn(int dir, const char *name, int *sec, int *idx)
 {
-    memset(file_table, 0, sizeof file_table);
-    disk_init();
-}
+    int s = dir, i;
 
-static FileEntry *find_file(const char *name)
-{
-    for(int i = 0; i < MAX_FILES; i++)
-        if(file_table[i].in_use && strcmp(file_table[i].name, name) == 0)
-            return &file_table[i];
-        return NULL;
-}
-
-// free every block in a files chain and reset to empty
-static void release_chain(FileEntry *f)
-{
-    int b = f ->first_block, next;
-    char tmp[BLOCK_SIZE];
-    while(b != END_OF_FILE)
-    {
-        if(disk_read_block(b, tmp, &next) != 0) break;
-        free_block(b);
-        b = next;
+    while (1) {
+        for (i = 0; i < DIR_ENTRIES; i++) {
+            if (sector[s].directory.dir[i].type != 'F' &&
+                strcmp(sector[s].directory.dir[i].name, name) == 0) {
+                *sec = s;
+                *idx = i;
+                return 0;
+            }
+        }
+        if (sector[s].directory.frwd <= 0)
+            break;
+        s = sector[s].directory.frwd;
     }
-    f ->first_block = END_OF_FILE;
-    f ->size = 0;
+    return -1;
 }
 
-// CREATE: adds a new empty file to file table
-int fs_create(const char *name)
+static int freeEntry(int *sec, int *idx)
 {
-    if(!name || name[0] == '\0' || strlen(name) >= MAX_NAME_LEN)
-        return ERR_BAD_NAME;
-        
-    if( find_file(name)) return ERR_EXISTS;
-    
-    for(int i = 0; i < MAX_FILES; i++)
-    {
-        if(!file_table[i].in_use)
-        {
-            strcpy(file_table[i].name, name);
-            file_table[i].size = 0;
-            file_table[i].first_block = END_OF_FILE;
-            file_table[i].in_use = 1;
+    int s = curDir, i, n;
+
+    while (1) {
+        if (sector[s].directory.free > 0) {
+            for (i = 0; i < DIR_ENTRIES; i++) {
+                if (sector[s].directory.dir[i].type == 'F') {
+                    *sec = s;
+                    *idx = i;
+                    return 0;
+                }
+            }
+        }
+        if (sector[s].directory.frwd <= 0)
+            break;
+        s = sector[s].directory.frwd;
+    }
+
+    n = Remove();
+    if (n < 0)
+        return -1;
+    initDir(n, s);
+    sector[s].directory.frwd = n;
+    *sec = n;
+    *idx = 0;
+    return 0;
+}
+
+static int fileSector(int ds, int di, int k, int grow)
+{
+    int s = sector[ds].directory.dir[di].link;
+    int n;
+
+    if (s == 0) {
+        if (!grow)
+            return -1;
+        s = Remove();
+        if (s < 0)
+            return -1;
+        sector[ds].directory.dir[di].link = s;
+    }
+
+    while (k > 0) {
+        if (sector[s].data.frwdf == 0) {
+            if (!grow)
+                return -1;
+            n = Remove();
+            if (n < 0)
+                return -1;
+            sector[n].data.backf = s;
+            sector[s].data.frwdf = n;
+        }
+        s = sector[s].data.frwdf;
+        k--;
+    }
+    return s;
+}
+
+static int parentOf(int dir, int d)
+{
+    int s = dir, i, p;
+
+    while (1) {
+        for (i = 0; i < DIR_ENTRIES; i++) {
+            if (sector[s].directory.dir[i].type == 'D') {
+                if (sector[s].directory.dir[i].link == d)
+                    return dir;
+                p = parentOf(sector[s].directory.dir[i].link, d);
+                if (p >= 0)
+                    return p;
+            }
+        }
+        if (sector[s].directory.frwd <= 0)
+            break;
+        s = sector[s].directory.frwd;
+    }
+    return -1;
+}
+
+int fsCreate(char type, const char *name)
+{
+    int sec, idx, d = 0;
+
+    if (type != 'U' && type != 'D')
+        return -1;
+    if (name == NULL || strlen(name) == 0 || strlen(name) > NAME_LEN)
+        return -1;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return -1;
+    if (findIn(curDir, name, &sec, &idx) == 0)
+        return -1;
+
+    if (type == 'D') {
+        d = Remove();
+        if (d < 0)
+            return -1;
+        initDir(d, 0);
+    }
+
+    if (freeEntry(&sec, &idx) < 0) {
+        if (d > 0)
+            Insert(d);
+        return -1;
+    }
+
+    sector[sec].directory.dir[idx].type = type;
+    strcpy(sector[sec].directory.dir[idx].name, name);
+    sector[sec].directory.dir[idx].link = d;
+    sector[sec].directory.dir[idx].size = 0;
+    sector[sec].directory.free--;
+    return 0;
+}
+
+int fsDelete(const char *name)
+{
+    int sec, idx, s, next, i;
+
+    if (findIn(curDir, name, &sec, &idx) < 0)
+        return -1;
+
+    if (sector[sec].directory.dir[idx].type == 'U') {
+        if (openF.isOpen && openF.dirSector == sec && openF.entry == idx)
+            openF.isOpen = 0;
+
+        s = sector[sec].directory.dir[idx].link;
+        while (s != 0) {
+            next = sector[s].data.frwdf;
+            Insert(s);
+            s = next;
+        }
+    } else {
+        s = sector[sec].directory.dir[idx].link;
+        while (1) {
+            for (i = 0; i < DIR_ENTRIES; i++)
+                if (sector[s].directory.dir[i].type != 'F')
+                    return -1;
+            if (sector[s].directory.frwd <= 0)
+                break;
+            s = sector[s].directory.frwd;
+        }
+        s = sector[sec].directory.dir[idx].link;
+        while (s > 0) {
+            next = sector[s].directory.frwd;
+            Insert(s);
+            s = next;
+        }
+    }
+
+    sector[sec].directory.dir[idx].type = 'F';
+    sector[sec].directory.dir[idx].name[0] = '\0';
+    sector[sec].directory.dir[idx].link = 0;
+    sector[sec].directory.dir[idx].size = 0;
+    sector[sec].directory.free++;
+    return 0;
+}
+
+int fsOpen(char mode, const char *name)
+{
+    int sec, idx;
+
+    if (mode != 'I' && mode != 'O' && mode != 'U')
+        return -1;
+    if (findIn(curDir, name, &sec, &idx) < 0)
+        return -1;
+    if (sector[sec].directory.dir[idx].type != 'U')
+        return -1;
+
+    openF.isOpen = 1;
+    openF.dirSector = sec;
+    openF.entry = idx;
+    openF.mode = mode;
+    if (mode == 'O')
+        openF.pos = sector[sec].directory.dir[idx].size;
+    else
+        openF.pos = 0;
+    return 0;
+}
+
+int fsClose(void)
+{
+    if (!openF.isOpen)
+        return -1;
+    openF.isOpen = 0;
+    openF.pos = 0;
+    return 0;
+}
+
+int fsRead(int n, char *buf)
+{
+    int size, got = 0, s, off, chunk;
+
+    if (!openF.isOpen || openF.mode == 'O' || n < 0)
+        return -1;
+
+    size = sector[openF.dirSector].directory.dir[openF.entry].size;
+    if (n > size - openF.pos)
+        n = size - openF.pos;
+
+    while (got < n) {
+        s = fileSector(openF.dirSector, openF.entry, openF.pos / DATA_BYTES, 0);
+        if (s < 0)
+            break;
+        off = openF.pos % DATA_BYTES;
+        chunk = DATA_BYTES - off;
+        if (chunk > n - got)
+            chunk = n - got;
+        memcpy(buf + got, sector[s].data.userdata + off, chunk);
+        got += chunk;
+        openF.pos += chunk;
+    }
+    return got;
+}
+
+int fsWrite(int n, const char *data)
+{
+    int done = 0, s, off, chunk;
+    int ds = openF.dirSector, di = openF.entry;
+
+    if (!openF.isOpen || openF.mode == 'I' || n < 0)
+        return -1;
+
+    if (openF.mode == 'O')
+        openF.pos = sector[ds].directory.dir[di].size;
+
+    if (n > SHRT_MAX - openF.pos)
+        n = SHRT_MAX - openF.pos;
+
+    while (done < n) {
+        s = fileSector(ds, di, openF.pos / DATA_BYTES, 1);
+        if (s < 0)
+            break;
+        off = openF.pos % DATA_BYTES;
+        chunk = DATA_BYTES - off;
+        if (chunk > n - done)
+            chunk = n - done;
+        memcpy(sector[s].data.userdata + off, data + done, chunk);
+        done += chunk;
+        openF.pos += chunk;
+        if (openF.pos > sector[ds].directory.dir[di].size)
+            sector[ds].directory.dir[di].size = openF.pos;
+    }
+    return done;
+}
+
+int fsSeek(int pos)
+{
+    if (!openF.isOpen || openF.mode == 'O')
+        return -1;
+    if (pos < 0 || pos > sector[openF.dirSector].directory.dir[openF.entry].size)
+        return -1;
+    openF.pos = pos;
+    return 0;
+}
+
+void fsDir(void)
+{
+    int s = curDir, i, count = 0;
+
+    while (1) {
+        for (i = 0; i < DIR_ENTRIES; i++) {
+            if (sector[s].directory.dir[i].type != 'F') {
+                printf("  %c  %-8s  %d\n", sector[s].directory.dir[i].type,
+                       sector[s].directory.dir[i].name,
+                       sector[s].directory.dir[i].size);
+                count++;
+            }
+        }
+        if (sector[s].directory.frwd <= 0)
+            break;
+        s = sector[s].directory.frwd;
+    }
+    if (count == 0)
+        printf("  (empty)\n");
+}
+
+int fsCd(const char *name)
+{
+    int sec, idx, p;
+
+    if (strcmp(name, "..") == 0) {
+        if (curDir == 0)
             return 0;
-        }
+        p = parentOf(0, curDir);
+        if (p < 0)
+            return -1;
+        curDir = p;
+        return 0;
     }
-    return ERR_TABLE_FULL;
-}
 
-//WRITE: stores data using linked allocation. Overwrites old contents
-int fs_write(const char *name, const char *data, int len)
-{
-    FileEntry *f = find_file(name);
-    if(!f) return ERR_NOT_FOUND;
-    if(len < 0) return ERR_BAD_NAME;
-    
-    release_chain(f);
-
-    if(len == 0) return 0;
-    
-    int blocks_needed = (len + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    
-    if(blocks_needed > free_block_count()) return ERR_NO_SPACE;
-    
-    int chain[NUM_BLOCKS];
-    for(int i = 0; i < blocks_needed; i++)
-    {
-        chain[i] = alloc_block();
-        if(chain[i] < 0)
-        {
-            for(int j = 0; j < i; j++)
-            free_block(chain[j]);
-            return ERR_NO_SPACE;
-        }
-    }
-    
-    for(int i = 0; i < blocks_needed; i++)
-    {
-        int offset = i * BLOCK_SIZE;
-        int chunk = (len - offset < BLOCK_SIZE) ? len - offset : BLOCK_SIZE;
-        int next = (i + 1 < blocks_needed) ? chain[i + 1] : END_OF_FILE;
-        
-        disk_write_block(chain[i], data + offset, chunk, next);
-    }
-    f ->first_block = chain[0];
-    f ->size = len;
+    if (findIn(curDir, name, &sec, &idx) < 0)
+        return -1;
+    if (sector[sec].directory.dir[idx].type != 'D')
+        return -1;
+    curDir = sector[sec].directory.dir[idx].link;
     return 0;
 }
 
-//READ: follows the block chain and copies the files bytes into buf.
-int fs_read(const char *name, char *buf, int buf_size)
+void fsRoot(void)
 {
-    FileEntry *f = find_file(name);
-    if(!f) return ERR_NOT_FOUND;
-    
-    int to_read = (f->size < buf_size) ? f->size : buf_size;
-    int copied = 0, b = f->first_block, next;
-    char block[BLOCK_SIZE];
-    
-    while(b != END_OF_FILE && copied < to_read)
-    {
-        if(disk_read_block(b, block, &next) != 0) return -6;
-        int chunk = (to_read - copied < BLOCK_SIZE) ? to_read - copied : BLOCK_SIZE;
-        memcpy(buf + copied, block, chunk);
-        copied += chunk;
-        b = next;
-    }
-    return copied;
-}
-
-//DELETE: removes file and releases its allocated blocks
-int fs_delete(const char *name)
-{
-    FileEntry *f = find_file(name);
-    if(!f) return ERR_NOT_FOUND;
-
-    release_chain(f);
-    memset(f,0, sizeof *f);
-    f->first_block = END_OF_FILE;
-    return 0;
-}
-
-//LIST: prints each files name, size, and the block that it occupies.
-void fs_list(void)
-{
-    int count = 0;
-    printf("%-20s %8s %s\n", "NAME", "SIZE", "BLOCKS");
-
-    for(int i = 0; i < MAX_FILES; i++)
-    {
-        if(!file_table[i].in_use) continue;
-        count++;
-        printf("%-20s %6d B ", file_table[i].name, file_table[i].size);
-
-        int b = file_table[i].first_block, next;
-        char tmp[BLOCK_SIZE];
-
-        if(b == END_OF_FILE) printf("(none)");
-        while(b != END_OF_FILE)
-        {
-            printf("%d", b);
-            if(disk_read_block(b, tmp, &next) != 0) break;
-            if(next != END_OF_FILE) printf(" -> ");
-            b = next;
-        }
-    printf("\n");
-    }
-    if(count == 0) printf("(no files)\n");
-    printf("Free blocks: %d / %d\n", free_block_count(), NUM_BLOCKS);
-}
-   
-const char *fs_strerror(int c)
-{
-    switch (c)
-    {
-       case 0: return "OK";
-       case ERR_EXISTS: return "file already exists";
-       case ERR_TABLE_FULL: return "file table full";
-       case ERR_NOT_FOUND: return "file not found";
-       case ERR_NO_SPACE: return "not enough free disk blocks";
-       case ERR_BAD_NAME: return "invalid name/argument";
-       default: return "error";
-    }
+    curDir = 0;
 }
