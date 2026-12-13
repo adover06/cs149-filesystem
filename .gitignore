@@ -1,3 +1,7 @@
 notes/
 report/
 .DS_Store
+*.exe
+/fs
+/test
+/test_disk

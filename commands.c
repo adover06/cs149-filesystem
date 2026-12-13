@@ -116,7 +116,7 @@ int fsCreate(char type, const char *name)
         return -1;
     if (name == NULL || strlen(name) == 0 || strlen(name) > NAME_LEN)
         return -1;
-    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strchr(name, '/') != NULL)
         return -1;
     if (findIn(curDir, name, &sec, &idx) == 0)
         return -1;
@@ -152,8 +152,7 @@ int fsDelete(const char *name)
 
     if (sector[sec].directory.dir[idx].type == 'U') {
         if (openF.isOpen && openF.dirSector == sec && openF.entry == idx)
-            openF.isOpen = 0;
-
+            return -1;
         s = sector[sec].directory.dir[idx].link;
         while (s != 0) {
             next = sector[s].data.frwdf;
@@ -190,7 +189,9 @@ int fsDelete(const char *name)
 int fsOpen(char mode, const char *name)
 {
     int sec, idx;
-
+    
+    if (openF.isOpen)
+        return -1;
     if (mode != 'I' && mode != 'O' && mode != 'U')
         return -1;
     if (findIn(curDir, name, &sec, &idx) < 0)
@@ -255,9 +256,6 @@ int fsWrite(int n, const char *data)
     if (!openF.isOpen || openF.mode == 'I' || n < 0)
         return -1;
 
-    if (openF.mode == 'O')
-        openF.pos = sector[ds].directory.dir[di].size;
-
     if (n > SHRT_MAX - openF.pos)
         n = SHRT_MAX - openF.pos;
 
@@ -281,7 +279,7 @@ int fsWrite(int n, const char *data)
 //move position in the file
 int fsSeek(int pos)
 {
-    if (!openF.isOpen || openF.mode == 'O')
+    if (!openF.isOpen)
         return -1;
     if (pos < 0 || pos > sector[openF.dirSector].directory.dir[openF.entry].size)
         return -1;
