@@ -3,6 +3,7 @@
 #include <limits.h>
 #include "filesystem.h"
 
+//finds file or folder by name in a directory
 static int findIn(int dir, const char *name, int *sec, int *idx)
 {
     int s = dir, i;
@@ -23,6 +24,7 @@ static int findIn(int dir, const char *name, int *sec, int *idx)
     return -1;
 }
 
+//finds empty directory entry, adding a new sector if directory is full
 static int freeEntry(int *sec, int *idx)
 {
     int s = curDir, i, n;
@@ -52,6 +54,7 @@ static int freeEntry(int *sec, int *idx)
     return 0;
 }
 
+//finds a data sector of a file
 static int fileSector(int ds, int di, int k, int grow)
 {
     int s = sector[ds].directory.dir[di].link;
@@ -82,6 +85,7 @@ static int fileSector(int ds, int di, int k, int grow)
     return s;
 }
 
+//find parent folder
 static int parentOf(int dir, int d)
 {
     int s = dir, i, p;
@@ -103,6 +107,7 @@ static int parentOf(int dir, int d)
     return -1;
 }
 
+//create file or folder
 int fsCreate(char type, const char *name)
 {
     int sec, idx, d = 0;
@@ -137,6 +142,7 @@ int fsCreate(char type, const char *name)
     return 0;
 }
 
+//delete file or empty folder
 int fsDelete(const char *name)
 {
     int sec, idx, s, next, i;
@@ -180,6 +186,7 @@ int fsDelete(const char *name)
     return 0;
 }
 
+//open a file
 int fsOpen(char mode, const char *name)
 {
     int sec, idx;
@@ -202,6 +209,7 @@ int fsOpen(char mode, const char *name)
     return 0;
 }
 
+//close file
 int fsClose(void)
 {
     if (!openF.isOpen)
@@ -211,6 +219,7 @@ int fsClose(void)
     return 0;
 }
 
+//read bytes from the file
 int fsRead(int n, char *buf)
 {
     int size, got = 0, s, off, chunk;
@@ -237,6 +246,7 @@ int fsRead(int n, char *buf)
     return got;
 }
 
+//write bytes to the file
 int fsWrite(int n, const char *data)
 {
     int done = 0, s, off, chunk;
@@ -268,6 +278,7 @@ int fsWrite(int n, const char *data)
     return done;
 }
 
+//move position in the file
 int fsSeek(int pos)
 {
     if (!openF.isOpen || openF.mode == 'O')
@@ -278,6 +289,7 @@ int fsSeek(int pos)
     return 0;
 }
 
+//list files and folders
 void fsDir(void)
 {
     int s = curDir, i, count = 0;
@@ -299,6 +311,7 @@ void fsDir(void)
         printf("  (empty)\n");
 }
 
+//change folder
 int fsCd(const char *name)
 {
     int sec, idx, p;
@@ -321,6 +334,7 @@ int fsCd(const char *name)
     return 0;
 }
 
+//go to root folder
 void fsRoot(void)
 {
     curDir = 0;
